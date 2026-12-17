@@ -1,0 +1,43 @@
+# Production-like stack: the agent queries a Postgres warehouse through a SELECT-only role that cannot see PII columns.
+#   cp .env.example .env   (add your GOOGLE_API_KEY)
+#   docker compose up --build        -> http://localhost:8000
+services:
+  warehouse:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: erp
+      POSTGRES_USER: erp_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-erp_admin_dev}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U erp_admin -d erp"]
+      interval: 5s
+      retries: 20
+
+  # One-off job: load the sample ERP data as admin, then create the read-only role the agent uses.
+  seed:
+    build: .
+    command: ["python", "-m", "app.db.seed", "--readonly-role", "ledgerlens_ro",
+              "--url", "postgresql+psycopg://erp_admin:${POSTGRES_PASSWORD:-erp_admin_dev}@warehouse:5432/erp"]
+    environment:
+      READONLY_PASSWORD: ${READONLY_PASSWORD:-readonly_dev}
+    depends_on:
+      warehouse: { condition: service_healthy }
+    restart: "no"
+
+  app:
+    build: .
+    env_file: [.env]
+    environment:
+      WAREHOUSE_URL: postgresql+psycopg://ledgerlens_ro:${READONLY_PASSWORD:-readonly_dev}@warehouse:5432/erp
+    ports: ["8000:8000"]
+    volumes:
+      - appdata:/app/data
+    depends_on:
+      seed: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  appdata:

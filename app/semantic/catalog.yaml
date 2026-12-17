@@ -1,0 +1,216 @@
+# The semantic layer: what each table means, how tables join, and how the business defines its metrics.
+# The agent retrieves from this (hybrid BM25 + embeddings) instead of stuffing the whole schema into the prompt.
+# Columns marked pii: true can't be selected unless ALLOW_PII=true.
+
+tables:
+  regions:
+    description: Sales regions of India (North, South, East, West). Customers, employees and warehouses belong to a region.
+    columns:
+      region_id: Primary key.
+      name: Region name - North, South, East or West.
+
+  customers:
+    description: Business and retail customers who buy from us. One row per customer account, with segment, city and region.
+    columns:
+      customer_id: Primary key.
+      name: Customer (company) name.
+      segment: "Customer segment: Enterprise, SMB or Retail."
+      region_id: Region of the customer -> regions.region_id.
+      city: City of the customer, e.g. Mumbai, Bengaluru, Delhi.
+      email: { description: Billing email address., pii: true }
+      phone: { description: Contact phone number., pii: true }
+      created_at: Date the customer account was opened (customer since / signup / acquisition date).
+    joins:
+      - customers.region_id = regions.region_id
+
+  product_categories:
+    description: Product categories such as Laptops, Smartphones, Tablets, Monitors, Networking, Storage, Audio, Printers, Accessories, Smart Home.
+    columns:
+      category_id: Primary key.
+      name: Category name.
+
+  products:
+    description: Product catalogue (SKUs) with standard unit cost and list price in INR.
+    columns:
+      product_id: Primary key.
+      sku: Stock keeping unit code.
+      name: Product name including brand, e.g. "Orion Notebook".
+      category_id: -> product_categories.category_id.
+      unit_cost: Standard cost to us per unit, INR. Used for margin.
+      list_price: Catalogue selling price per unit, INR (before discounts).
+      is_active: True if the product is still sold.
+    joins:
+      - products.category_id = product_categories.category_id
+
+  employees:
+    description: Sales staff (Sales Rep, Sales Manager) and the region they cover. Sales orders are credited to a rep.
+    columns:
+      employee_id: Primary key.
+      name: Employee name.
+      role: "Sales Rep or Sales Manager."
+      region_id: -> regions.region_id.
+      hire_date: Date of joining.
+      salary: { description: Annual salary in INR., pii: true }
+    joins:
+      - employees.region_id = regions.region_id
+
+  sales_orders:
+    description: Sales order headers - one row per customer order, with date, status, channel and the sales rep credited.
+    columns:
+      order_id: Primary key.
+      customer_id: -> customers.customer_id.
+      employee_id: Sales rep credited with the order -> employees.employee_id.
+      order_date: Date the order was placed.
+      status: "completed, shipped (in transit, recent), cancelled, or returned. Revenue excludes cancelled and returned."
+      channel: "Sales channel: online, direct (field sales) or partner (resellers)."
+    joins:
+      - sales_orders.customer_id = customers.customer_id
+      - sales_orders.employee_id = employees.employee_id
+
+  sales_order_items:
+    description: Order lines - which product, how many units, at what unit price and discount. Revenue and margin are computed from these lines.
+    columns:
+      order_id: -> sales_orders.order_id.
+      line_no: Line number within the order.
+      product_id: -> products.product_id.
+      quantity: Units sold on this line.
+      unit_price: Selling price per unit in INR before discount.
+      discount_pct: Discount on this line in percent (e.g. 7.5 means 7.5%).
+    joins:
+      - sales_order_items.order_id = sales_orders.order_id
+      - sales_order_items.product_id = products.product_id
+
+  invoices:
+    description: Accounts receivable - one invoice per non-cancelled order, with due date, amount and payment status.
+    columns:
+      invoice_id: Primary key.
+      order_id: -> sales_orders.order_id.
+      invoice_date: Date the invoice was raised.
+      due_date: Payment due date (credit terms - 45 days Enterprise, 30 days SMB, immediate Retail).
+      amount: Invoice amount in INR (net of discounts).
+      status: "paid, open (not yet due), overdue (unpaid past due date), or credited (order returned)."
+    joins:
+      - invoices.order_id = sales_orders.order_id
+
+  payments:
+    description: Customer payments received against invoices (cash collections). An invoice can be paid in more than one part.
+    columns:
+      payment_id: Primary key.
+      invoice_id: -> invoices.invoice_id.
+      payment_date: Date the money was received.
+      amount: Amount received in INR.
+      method: "NEFT, RTGS, UPI, Cheque or Card."
+    joins:
+      - payments.invoice_id = invoices.invoice_id
+
+  warehouses:
+    description: Distribution centres / warehouses that hold stock.
+    columns:
+      warehouse_id: Primary key.
+      name: Warehouse name.
+      city: City of the warehouse.
+      region_id: -> regions.region_id.
+    joins:
+      - warehouses.region_id = regions.region_id
+
+  inventory:
+    description: Current stock on hand of each product in each warehouse (a snapshot as of today), with reorder level.
+    columns:
+      warehouse_id: -> warehouses.warehouse_id.
+      product_id: -> products.product_id.
+      qty_on_hand: Units currently in stock.
+      reorder_level: Restock threshold; stock below this level needs reordering.
+    joins:
+      - inventory.warehouse_id = warehouses.warehouse_id
+      - inventory.product_id = products.product_id
+
+  suppliers:
+    description: Vendors we buy stock from, with country and quality rating (1-5).
+    columns:
+      supplier_id: Primary key.
+      name: Supplier name.
+      country: Supplier country.
+      rating: Vendor rating from 1 (poor) to 5 (excellent).
+
+  purchase_orders:
+    description: Procurement - purchase orders placed with suppliers for delivery to a warehouse, with expected and actual delivery dates.
+    columns:
+      po_id: Primary key.
+      supplier_id: -> suppliers.supplier_id.
+      warehouse_id: Receiving warehouse -> warehouses.warehouse_id.
+      order_date: Date the PO was placed.
+      expected_date: Promised delivery date.
+      received_date: Actual delivery date; NULL if not yet received or cancelled.
+      status: "received, open, or cancelled."
+    joins:
+      - purchase_orders.supplier_id = suppliers.supplier_id
+      - purchase_orders.warehouse_id = warehouses.warehouse_id
+
+  purchase_order_items:
+    description: Purchase order lines - product, units ordered and unit cost paid to the supplier (procurement spend).
+    columns:
+      po_id: -> purchase_orders.po_id.
+      line_no: Line number within the PO.
+      product_id: -> products.product_id.
+      quantity: Units ordered.
+      unit_cost: Price paid per unit in INR.
+    joins:
+      - purchase_order_items.po_id = purchase_orders.po_id
+      - purchase_order_items.product_id = products.product_id
+
+metrics:
+  revenue:
+    synonyms: [sales, net sales, turnover, GMV, income, top line]
+    definition: Net revenue = SUM(quantity * unit_price * (1 - discount_pct / 100)) over order lines whose order status is completed or shipped (exclude cancelled and returned). Dated by sales_orders.order_date.
+    tables: [sales_order_items, sales_orders]
+  gross_margin:
+    synonyms: [profit, gross profit, margin]
+    definition: Gross margin = net revenue - SUM(quantity * products.unit_cost), same order filter as revenue. Margin % = gross margin / net revenue * 100.
+    tables: [sales_order_items, sales_orders, products]
+  order_count:
+    synonyms: [number of orders, orders placed]
+    definition: COUNT of sales_orders; by default count all orders except cancelled ones unless the question says otherwise.
+    tables: [sales_orders]
+  average_order_value:
+    synonyms: [AOV, average basket, average ticket size]
+    definition: AOV = net revenue / number of distinct revenue orders (completed or shipped).
+    tables: [sales_order_items, sales_orders]
+  units_sold:
+    synonyms: [volume, quantity sold, units]
+    definition: SUM(sales_order_items.quantity) for completed or shipped orders.
+    tables: [sales_order_items, sales_orders]
+  outstanding_receivables:
+    synonyms: [AR, receivables, unpaid invoices, money owed to us, dues]
+    definition: SUM(invoices.amount) where invoices.status is open or overdue. Overdue receivables use only status = overdue.
+    tables: [invoices]
+  collections:
+    synonyms: [cash collected, payments received, cash in]
+    definition: SUM(payments.amount), dated by payments.payment_date.
+    tables: [payments]
+  days_sales_outstanding:
+    synonyms: [DSO, average days to pay, payment delay]
+    definition: Average days from invoice_date to payment_date for paid invoices (use the last payment for invoices paid in parts).
+    tables: [invoices, payments]
+  return_rate:
+    synonyms: [returns, return percentage]
+    definition: Share of orders with status returned among completed, shipped and returned orders (cancelled excluded), as a percentage.
+    tables: [sales_orders]
+  stockout_risk:
+    synonyms: [low stock, below reorder level, needs restocking]
+    definition: Inventory rows where qty_on_hand < reorder_level.
+    tables: [inventory, products, warehouses]
+  supplier_on_time_rate:
+    synonyms: [on-time delivery, OTIF, vendor delay, late deliveries]
+    definition: Among received purchase orders, the percentage with received_date <= expected_date. Delay in days = received_date - expected_date.
+    tables: [purchase_orders, suppliers]
+  procurement_spend:
+    synonyms: [purchases, spend, purchase value, buying]
+    definition: SUM(purchase_order_items.quantity * purchase_order_items.unit_cost) for purchase orders that are not cancelled.
+    tables: [purchase_order_items, purchase_orders]
+
+conventions:
+  - Money is INR. 1 lakh = 100,000 and 1 crore = 10,000,000. Round money to 2 decimals.
+  - The data covers 2024-01-01 to 2025-12-31; "today" is 2025-12-31. "Last year" means 2025 unless the user says otherwise.
+  - Indian fiscal year runs April to March; FY2025 = 2024-04-01 to 2025-03-31. Q1 of a fiscal year is April-June.
+  - Festive / Diwali season means October and November.
+  - For "top N" questions return N rows ordered by the measure, highest first.

@@ -1,0 +1,83 @@
+{
+  "created_at": "2026-12-17T07:56:10+00:00",
+  "model": "google_genai:gemini-3.8-flash",
+  "prompt_version": "sql-v5/answer-v2",
+  "dialect": "sqlite",
+  "n_cases": 35,
+  "retrieval": {
+    "embeddings": "BAAI/bge-small-en-v1.5",
+    "n": 30,
+    "total_tables": 14,
+    "modes": {
+      "bm25": {
+        "recall@3": 0.9422,
+        "recall@4": 0.985,
+        "recall@6": 0.985,
+        "mrr": 0.9667,
+        "context_full_coverage": 1.0,
+        "context_tables": 7.77,
+        "schema_reduction": 0.3941,
+        "misses": [
+          {
+            "id": "m01",
+            "missing_at_4": [
+              "customers"
+            ]
+          },
+          {
+            "id": "h10",
+            "missing_at_4": [
+              "customers"
+            ]
+          }
+        ]
+      },
+      "vector": {
+        "recall@3": 0.92,
+        "recall@4": 0.985,
+        "recall@6": 0.985,
+        "mrr": 0.9611,
+        "context_full_coverage": 1.0,
+        "context_tables": 7.8,
+        "schema_reduction": 0.4015,
+        "misses": [
+          {
+            "id": "m01",
+            "missing_at_4": [
+              "customers"
+            ]
+          },
+          {
+            "id": "h10",
+            "missing_at_4": [
+              "customers"
+            ]
+          }
+        ]
+      },
+      "hybrid": {
+        "recall@3": 0.9394,
+        "recall@4": 0.985,
+        "recall@6": 0.9933,
+        "mrr": 0.9833,
+        "context_full_coverage": 1.0,
+        "context_tables": 7.93,
+        "schema_reduction": 0.3758,
+        "misses": [
+          {
+            "id": "m01",
+            "missing_at_4": [
+              "customers"
+            ]
+          },
+          {
+            "id": "h10",
+            "missing_at_4": [
+              "customers"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

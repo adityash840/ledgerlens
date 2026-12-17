@@ -1,0 +1,106 @@
+# Verified question -> SQL pairs (SQLite dialect). The agent retrieves the closest few as worked examples.
+# These must never overlap the eval set in app/evals/golden.yaml (tests/test_leakage.py checks it).
+
+- question: What was net revenue by month in 2024?
+  sql: |
+    SELECT strftime('%Y-%m', o.order_date) AS month,
+           ROUND(SUM(i.quantity * i.unit_price * (1 - i.discount_pct / 100.0)), 2) AS revenue
+    FROM sales_orders o JOIN sales_order_items i ON i.order_id = o.order_id
+    WHERE o.status IN ('completed', 'shipped') AND o.order_date BETWEEN '2024-01-01' AND '2024-12-31'
+    GROUP BY month ORDER BY month
+
+- question: Which 5 customers bought the most in the West region?
+  sql: |
+    SELECT c.name, ROUND(SUM(i.quantity * i.unit_price * (1 - i.discount_pct / 100.0)), 2) AS revenue
+    FROM sales_orders o
+    JOIN sales_order_items i ON i.order_id = o.order_id
+    JOIN customers c ON c.customer_id = o.customer_id
+    JOIN regions r ON r.region_id = c.region_id
+    WHERE o.status IN ('completed', 'shipped') AND r.name = 'West'
+    GROUP BY c.customer_id, c.name ORDER BY revenue DESC LIMIT 5
+
+- question: Gross margin percentage by product category
+  sql: |
+    SELECT pc.name AS category,
+           ROUND(100.0 * SUM(i.quantity * (i.unit_price * (1 - i.discount_pct / 100.0) - p.unit_cost))
+                 / SUM(i.quantity * i.unit_price * (1 - i.discount_pct / 100.0)), 2) AS margin_pct
+    FROM sales_order_items i
+    JOIN sales_orders o ON o.order_id = i.order_id
+    JOIN products p ON p.product_id = i.product_id
+    JOIN product_categories pc ON pc.category_id = p.category_id
+    WHERE o.status IN ('completed', 'shipped')
+    GROUP BY pc.name ORDER BY margin_pct DESC
+
+- question: How much do Enterprise customers owe us in overdue invoices?
+  sql: |
+    SELECT ROUND(SUM(inv.amount), 2) AS overdue_amount
+    FROM invoices inv
+    JOIN sales_orders o ON o.order_id = inv.order_id
+    JOIN customers c ON c.customer_id = o.customer_id
+    WHERE inv.status = 'overdue' AND c.segment = 'Enterprise'
+
+- question: Products below reorder level in the Mumbai Hub warehouse
+  sql: |
+    SELECT p.sku, p.name, inv.qty_on_hand, inv.reorder_level
+    FROM inventory inv
+    JOIN products p ON p.product_id = inv.product_id
+    JOIN warehouses w ON w.warehouse_id = inv.warehouse_id
+    WHERE w.name = 'Mumbai Hub' AND inv.qty_on_hand < inv.reorder_level
+    ORDER BY inv.qty_on_hand
+
+- question: Average delivery delay in days for each supplier country
+  sql: |
+    SELECT s.country,
+           ROUND(AVG(julianday(po.received_date) - julianday(po.expected_date)), 1) AS avg_delay_days
+    FROM purchase_orders po JOIN suppliers s ON s.supplier_id = po.supplier_id
+    WHERE po.status = 'received'
+    GROUP BY s.country ORDER BY avg_delay_days DESC
+
+- question: Number of orders by sales channel in Q3 2025
+  sql: |
+    SELECT channel, COUNT(*) AS orders
+    FROM sales_orders
+    WHERE status != 'cancelled' AND order_date BETWEEN '2025-07-01' AND '2025-09-30'
+    GROUP BY channel ORDER BY orders DESC
+
+- question: Collections by payment method in 2025
+  sql: |
+    SELECT method, ROUND(SUM(amount), 2) AS collected
+    FROM payments
+    WHERE payment_date BETWEEN '2025-01-01' AND '2025-12-31'
+    GROUP BY method ORDER BY collected DESC
+
+- question: Which sales reps in the South region had the highest revenue last year?
+  sql: |
+    SELECT e.name, ROUND(SUM(i.quantity * i.unit_price * (1 - i.discount_pct / 100.0)), 2) AS revenue
+    FROM sales_orders o
+    JOIN sales_order_items i ON i.order_id = o.order_id
+    JOIN employees e ON e.employee_id = o.employee_id
+    JOIN regions r ON r.region_id = e.region_id
+    WHERE o.status IN ('completed', 'shipped') AND r.name = 'South' AND e.role = 'Sales Rep'
+      AND o.order_date BETWEEN '2025-01-01' AND '2025-12-31'
+    GROUP BY e.employee_id, e.name ORDER BY revenue DESC
+
+- question: Procurement spend per warehouse in FY2025
+  sql: |
+    SELECT w.name AS warehouse, ROUND(SUM(poi.quantity * poi.unit_cost), 2) AS spend
+    FROM purchase_orders po
+    JOIN purchase_order_items poi ON poi.po_id = po.po_id
+    JOIN warehouses w ON w.warehouse_id = po.warehouse_id
+    WHERE po.status != 'cancelled' AND po.order_date BETWEEN '2024-04-01' AND '2025-03-31'
+    GROUP BY w.name ORDER BY spend DESC
+
+- question: How many new customer accounts were opened each year?
+  sql: |
+    SELECT strftime('%Y', created_at) AS year, COUNT(*) AS new_customers
+    FROM customers GROUP BY year ORDER BY year
+
+- question: Units sold of Audio products during the festive season of 2024
+  sql: |
+    SELECT SUM(i.quantity) AS units
+    FROM sales_order_items i
+    JOIN sales_orders o ON o.order_id = i.order_id
+    JOIN products p ON p.product_id = i.product_id
+    JOIN product_categories pc ON pc.category_id = p.category_id
+    WHERE o.status IN ('completed', 'shipped') AND pc.name = 'Audio'
+      AND o.order_date BETWEEN '2024-10-01' AND '2024-11-30'

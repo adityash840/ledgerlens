@@ -1,0 +1,43 @@
+name: Evals
+
+# End-to-end accuracy against the real model. Manual or weekly (it costs API calls), and on PRs that change
+# prompts or the semantic layer when the label `run-evals` is set.
+on:
+  workflow_dispatch:
+    inputs:
+      min_accuracy:
+        description: Fail below this execution accuracy
+        default: "0.8"
+  schedule:
+    - cron: "0 3 * * 1"
+  pull_request:
+    types: [labeled, synchronize]
+    paths: ["app/llm/**", "app/semantic/**", "app/agent/**"]
+
+jobs:
+  evals:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-evals')
+    runs-on: ubuntu-latest
+    env:
+      LLM_PROVIDER: google_genai
+      LLM_MODEL: ${{ vars.LLM_MODEL || 'gemini-3.8-flash' }}
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+      LLM_REQUESTS_PER_MINUTE: "10"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen --extra embeddings
+      - run: uv run python -m app.db.seed
+      - name: Run evals (gate)
+        run: uv run python -m app.evals.run --min-accuracy ${{ inputs.min_accuracy || '0.8' }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report
+          path: evals/reports/
+      - name: Summary
+        if: always()
+        run: cat evals/reports/latest.md >> "$GITHUB_STEP_SUMMARY"

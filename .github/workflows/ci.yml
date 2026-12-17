@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    env:
+      LLM_PROVIDER: fake
+      EMBEDDINGS_BACKEND: hash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Lint
+        run: uv run ruff check app tests && uv run ruff format --check app tests
+      - name: Types
+        run: uv run mypy app
+      - name: Tests (offline - fake LLM, seeded SQLite)
+        run: uv run pytest --cov=app --cov-report=term-missing --cov-fail-under=80
+      - name: Retrieval eval (no LLM needed)
+        run: uv run python -m app.evals.run --mode retrieval --out evals/ci-report
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retrieval-eval
+          path: evals/ci-report/latest.md
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: [backend, web]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ledgerlens:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test the image
+        run: |
+          docker run -d --name ll -p 8000:8000 -e LLM_PROVIDER=fake ledgerlens:ci
+          for i in $(seq 1 30); do curl -sf localhost:8000/ready && break; sleep 2; done
+          curl -sf localhost:8000/ready
+          curl -sfN -X POST localhost:8000/api/ask -H 'content-type: application/json' \
+            -d '{"question":"Collections by payment method in 2025"}' | grep -q 'event: final'
