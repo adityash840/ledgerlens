@@ -10,6 +10,7 @@ PRICES: dict[str, tuple[float, float]] = {
     "claude-haiku-5-5": (0.1, 0.5),
     # Gemini Flash paid-tier list price (an estimate; the free tier costs nothing).
     "gemini-flash": (0.30, 2.50),
+    "gemini-flash-lite": (0.10, 0.40),
     "fake": (0.0, 0.0),
 }
 
@@ -19,6 +20,8 @@ def price_for(model: str) -> tuple[float, float]:
         return float(os.environ["LLM_PRICE_INPUT"]), float(os.environ["LLM_PRICE_OUTPUT"])
     if model in PRICES:
         return PRICES[model]
+    if "gemini" in model and "flash-lite" in model:
+        return PRICES["gemini-flash-lite"]
     if "gemini" in model and "flash" in model:
         return PRICES["gemini-flash"]
     return (0.0, 0.0)

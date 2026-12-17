@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import statistics
 import sys
+import threading
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -89,12 +91,37 @@ def eval_retrieval(cases: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 # ---------- end-to-end agent ----------
-def _score_case(service: Any, case: dict[str, Any], target: str) -> dict[str, Any]:
-    t0 = time.perf_counter()
+# A provider quota or rate-limit error says nothing about the agent's accuracy. When one happens the run stops
+# and is reported as incomplete, instead of scoring the remaining questions as wrong.
+QUOTA_ERROR = re.compile(r"RESOURCE_EXHAUSTED|RateLimit|rate limit|\b429\b|quota", re.I)
+# A temporary provider outage ("model overloaded") is retried after a pause; it is not the agent's mistake.
+TRANSIENT_ERROR = re.compile(r"\b(500|502|503|504)\b|UNAVAILABLE|overloaded|DEADLINE_EXCEEDED|INTERNAL", re.I)
+TRANSIENT_RETRIES = 3
+TRANSIENT_PAUSE_S = 20.0
+
+
+def _run_once(service: Any, question: str) -> dict[str, Any]:
     try:
-        res = service.run(case["question"])
+        return dict(service.run(question))
     except Exception as e:
-        res = {"status": "error", "error": f"{type(e).__name__}: {e}"}
+        return {"status": "error", "error": f"{type(e).__name__}: {e}"}
+
+
+def _score_case(service: Any, case: dict[str, Any], target: str, stop: threading.Event) -> dict[str, Any]:
+    if stop.is_set():
+        return {"id": case["id"], "difficulty": case["difficulty"], "skipped": True}
+    t0 = time.perf_counter()
+    res = _run_once(service, case["question"])
+    for _ in range(TRANSIENT_RETRIES):
+        err = str(res.get("error") or "")
+        if res.get("status") not in ("failed", "error") or not TRANSIENT_ERROR.search(err) or QUOTA_ERROR.search(err):
+            break
+        time.sleep(TRANSIENT_PAUSE_S)
+        t0 = time.perf_counter()
+        res = _run_once(service, case["question"])
+    if res.get("status") in ("failed", "error") and QUOTA_ERROR.search(str(res.get("error") or "")):
+        stop.set()
+        return {"id": case["id"], "difficulty": case["difficulty"], "skipped": True, "quota_error": str(res.get("error"))[:300]}
     row: dict[str, Any] = {
         "id": case["id"],
         "difficulty": case["difficulty"],
@@ -131,14 +158,21 @@ def _score_case(service: Any, case: dict[str, Any], target: str) -> dict[str, An
     return row
 
 
-def eval_agent(cases: list[dict[str, Any]], workers: int = 1) -> dict[str, Any]:
+def eval_agent(cases: list[dict[str, Any]], workers: int = 1, service: Any = None) -> dict[str, Any]:
     from app.agent.service import make_service
     from app.store import Store
 
-    service = make_service(persistent=False, store=Store(":memory:"))
+    service = service or make_service(persistent=False, store=Store(":memory:"))
     target = dialect()
+    stop = threading.Event()
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        rows = list(pool.map(lambda c: _score_case(service, c, target), cases))
+        scored = list(pool.map(lambda c: _score_case(service, c, target, stop), cases))
+    skipped = [r for r in scored if r.get("skipped")]
+    rows = [r for r in scored if not r.get("skipped")]
+    if skipped:
+        quota = next((r["quota_error"] for r in skipped if r.get("quota_error")), "provider quota")
+        print(f"\n  STOPPED: the model provider refused requests ({quota[:160]}).")
+        print(f"  {len(rows)} of {len(cases)} cases were scored; the run is incomplete and will not replace latest.*")
     for r in rows:
         print(
             f"  {'PASS' if r['passed'] else 'FAIL'}  {r['id']:<4} {r['latency_ms'] / 1000:5.1f}s  {r['question'][:70]}"
@@ -175,6 +209,7 @@ def eval_agent(cases: list[dict[str, Any]], workers: int = 1) -> dict[str, Any]:
             "per_question": round(sum(r["cost_usd"] for r in rows) / len(rows), 6) if rows else 0,
         },
         "cases": rows,
+        "incomplete": len(skipped),
     }
 
 
@@ -269,11 +304,19 @@ def main(argv: list[str] | None = None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     slug = s.llm_model.replace("/", "_").replace(":", "_")
-    for name in (f"{stamp}-{slug}", "latest"):
+    incomplete = report.get("agent", {}).get("incomplete", 0)
+    names = [f"{stamp}-{slug}-INCOMPLETE"] if incomplete else [f"{stamp}-{slug}", "latest"]
+    for name in names:
         (args.out / f"{name}.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
         (args.out / f"{name}.md").write_text(markdown(report), encoding="utf-8")
-    print(f"Report: {args.out / 'latest.md'}")
+    print(f"Report: {args.out / (names[-1] + '.md')}")
 
+    if incomplete:
+        print(
+            "INCOMPLETE: provider quota or rate limit hit; accuracy not measured. Retry later or use another model.",
+            file=sys.stderr,
+        )
+        return 2
     if args.min_accuracy is not None and report.get("agent", {}).get("execution_accuracy", 1.0) < args.min_accuracy:
         print(f"FAILED: accuracy below {args.min_accuracy:.0%}", file=sys.stderr)
         return 1

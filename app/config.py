@@ -23,7 +23,7 @@ class Settings(BaseSettings):
 
     # ---- LLM ----
     llm_provider: Literal["google_genai", "anthropic", "fake"] = "google_genai"
-    llm_model: str = "gemini-3.8-flash"
+    llm_model: str = "gemini-3.5-flash-lite"
     llm_temperature: float = 0.0
     llm_requests_per_minute: float = 10.0
     llm_max_retries: int = 3

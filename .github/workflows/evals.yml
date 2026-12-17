@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       LLM_PROVIDER: google_genai
-      LLM_MODEL: ${{ vars.LLM_MODEL || 'gemini-3.8-flash' }}
+      LLM_MODEL: ${{ vars.LLM_MODEL || 'gemini-3.5-flash-lite' }}
       GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
       LLM_REQUESTS_PER_MINUTE: "10"
     steps:

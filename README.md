@@ -105,8 +105,21 @@ These figures are measured, not estimated. Reproduce them with `python -m app.ev
 With 14 well-described tables the three retrievers score close together; hybrid most often ranks a needed table
 first. Retrieval matters more as schemas grow (real ERPs have hundreds of tables), and that is the case the design targets.
 
-**End-to-end execution accuracy**: run `python -m app.evals.run --mode agent` with an API key. The report records
-accuracy by difficulty, the guardrail pass rate, first-try versus self-repaired answers, p50/p95 latency, and tokens and cost per question.
+**End-to-end** (`gemini-3.5-flash-lite`, Gemini free tier, SQLite warehouse):
+
+| Metric | Result |
+|---|---|
+| **Execution accuracy** | **96.7%** (29/30): easy 8/8 · medium 12/12 · hard 9/10 |
+| Guardrail cases passed | 100% (5/5: injection, write requests, PII) |
+| Valid SQL / correct on first try | 100% / 100% of correct answers |
+| Latency | p50 12.0 s · p95 14.8 s (paced to stay inside free-tier rate limits) |
+| Tokens per question | ~2.4k in / ~0.4k out · $0 on the free tier |
+
+The one miss is honest: *"How many customers ordered in 2024 but placed **no orders at all** in 2025?"* The model left
+cancelled orders out of the 2025 check, so it answered 78 where the gold answer is 83.
+
+The runner treats provider problems as provider problems, never as wrong answers. Temporary outages (503) are
+retried; a quota or rate-limit error stops the run and marks it incomplete, so a bad day at the API can't publish a misleading score.
 
 ## Quick start
 
@@ -129,7 +142,7 @@ cd web && npm install && npm run dev       # UI on :5173 (proxies /api)
 ### Tests, lint, evals
 
 ```bash
-uv run pytest --cov=app                  # 129 tests, offline (scripted fake LLM, seeded SQLite)
+uv run pytest --cov=app                  # 132 tests, offline (scripted fake LLM, seeded SQLite)
 uv run ruff check app tests && uv run mypy app
 uv run python -m app.evals.run --mode retrieval                  # free, no LLM
 uv run python -m app.evals.run --mode agent --min-accuracy 0.8   # CI gate
@@ -173,7 +186,7 @@ app/
   db/             schema.py, seed.py (+ Postgres read-only role), engine.py (read-only access), dialects.py
   api/main.py     FastAPI app
 web/              React + TypeScript + Tailwind + Recharts UI
-tests/            129 offline tests
+tests/            132 offline tests
 ```
 
 ## Limitations and next steps
