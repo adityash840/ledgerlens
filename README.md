@@ -32,6 +32,7 @@ Every run is traced (tokens, cost and latency per step), and an **execution-accu
 - **Self-repair**: guardrail rejections and database errors are fed back to the model (up to 3 attempts).
 - **Clarifying questions** when a request is genuinely ambiguous; stated assumptions otherwise.
 - **Web UI** with a streaming step timeline, a chart/table toggle, a trace waterfall, eval results and the semantic layer.
+- **MCP server**: Claude Desktop, Claude Code, Cursor or any MCP client can use LedgerLens as tools ([below](#use-it-from-claude-or-any-mcp-client)).
 
 ## Architecture
 
@@ -39,6 +40,8 @@ Every run is traced (tokens, cost and latency per step), and an **execution-accu
 flowchart LR
     U[User / UI] -->|SSE stream| API[FastAPI]
     API --> G
+    C[Claude / Cursor /<br/>any MCP client] -->|stdio or HTTP| M[MCP server]
+    M --> G
 
     subgraph G[LangGraph agent]
       direction LR
@@ -75,6 +78,7 @@ flowchart LR
 | Evals | Execution accuracy on 30 golden questions + 5 adversarial cases; retrieval recall@k | Compares *result sets*, not SQL text; tolerates aliases and column order but is strict on numbers |
 | LLMOps | Per-run traces (spans, tokens, cost, latency), user feedback, Prometheus metrics, versioned prompts, works with LangSmith | Shows what each answer cost and why a run failed |
 | Serving | FastAPI with Server-Sent Events, API-key auth, rate limiting, request IDs, `/health`, `/ready`, `/metrics` | Production basics |
+| Tool interface | **MCP server** (official Python SDK, stdio and Streamable HTTP), read-only tool annotations, structured output | Other agents can use the same guarded pipeline; `run_sql` goes through the same SQL guard as the agent |
 | Delivery | Multi-stage Docker image (non-root, health check, embedding model baked in), docker-compose with Postgres, GitHub Actions | `docker compose up` is the whole deployment |
 
 ## Guardrails: defence in depth
@@ -139,10 +143,47 @@ uv run uvicorn app.api.main:app --reload   # API on :8000
 cd web && npm install && npm run dev       # UI on :5173 (proxies /api)
 ```
 
+### Use it from Claude or any MCP client
+
+`ledgerlens-mcp` ([`app/mcp_server.py`](app/mcp_server.py)) exposes the agent over the [Model Context Protocol](https://modelcontextprotocol.io):
+
+| Tool | What it does | LLM call |
+|---|---|---|
+| `ask_erp` | The full agent: question → checked SQL → result → plain-English answer | yes |
+| `find_tables` | Hybrid search over the semantic layer: relevant tables, metric definitions, similar verified queries | no |
+| `describe_tables` | Columns, meanings and join keys (PII marked) | no |
+| `run_sql` | Runs your own `SELECT` through the **same SQL guard and read-only connection** as the agent. Rejections come back with reasons, so the calling model can fix its query | no |
+
+Two resources, `ledgerlens://schema` and `ledgerlens://metrics`, give the whole schema and the metric definitions.
+Every tool is marked read-only, and at most 50 rows are returned to keep the caller's context small.
+
+```bash
+# Claude Code
+claude mcp add ledgerlens -- uv --directory /path/to/ledgerlens run ledgerlens-mcp
+
+# Streamable HTTP (binds to localhost): http://127.0.0.1:8001/mcp
+uv run ledgerlens-mcp --transport streamable-http
+```
+
+Claude Desktop (`claude_desktop_config.json`), using the Docker image so nothing is installed locally:
+
+```json
+{
+  "mcpServers": {
+    "ledgerlens": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "--env-file", "/path/to/ledgerlens/.env", "ledgerlens", "python", "-m", "app.mcp_server"]
+    }
+  }
+}
+```
+
+Build the image first with `docker build -t ledgerlens .`. In stdio mode every log line goes to stderr, because stdout carries the protocol.
+
 ### Tests, lint, evals
 
 ```bash
-uv run pytest --cov=app                  # 132 tests, offline (scripted fake LLM, seeded SQLite)
+uv run pytest --cov=app                  # 141 tests, offline (scripted fake LLM, seeded SQLite)
 uv run ruff check app tests && uv run mypy app
 uv run python -m app.evals.run --mode retrieval                  # free, no LLM
 uv run python -m app.evals.run --mode agent --min-accuracy 0.8   # CI gate
@@ -185,8 +226,9 @@ app/
   evals/          golden.yaml, compare.py (result-set equivalence), run.py (reports, CI gate)
   db/             schema.py, seed.py (+ Postgres read-only role), engine.py (read-only access), dialects.py
   api/main.py     FastAPI app
+  mcp_server.py   MCP server (ask_erp, find_tables, describe_tables, run_sql)
 web/              React + TypeScript + Tailwind + Recharts UI
-tests/            132 offline tests
+tests/            141 offline tests
 ```
 
 ## Limitations and next steps
@@ -195,6 +237,7 @@ tests/            132 offline tests
 - The few-shot examples are static. Promoting verified, thumbs-up runs into `examples.yaml` would close the feedback loop.
 - Rate limiting and traces are per process; a multi-replica deployment would move them to Redis or Postgres.
 - Only SQLite and Postgres are tested; other SQLAlchemy dialects need entries in `app/db/dialects.py`.
+- The MCP server's HTTP transport has no authentication of its own and binds to localhost; expose it only behind an authenticating proxy.
 
 ## License
 
